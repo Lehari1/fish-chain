@@ -1,0 +1,195 @@
+{
+  "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+  "abi": [
+    {
+      "inputs": [],
+      "stateMutability": "nonpayable",
+      "type": "constructor"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": false,
+          "internalType": "address",
+          "name": "newGovernment",
+          "type": "address"
+        }
+      ],
+      "name": "GovernmentChanged",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": false,
+          "internalType": "address",
+          "name": "inspector",
+          "type": "address"
+        }
+      ],
+      "name": "InspectorAuthorized",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": false,
+          "internalType": "address",
+          "name": "inspector",
+          "type": "address"
+        }
+      ],
+      "name": "InspectorRevoked",
+      "type": "event"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "inspector",
+          "type": "address"
+        }
+      ],
+      "name": "authorizeInspector",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "",
+          "type": "address"
+        }
+      ],
+      "name": "authorizedInspectors",
+      "outputs": [
+        {
+          "internalType": "bool",
+          "name": "",
+          "type": "bool"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "government",
+      "outputs": [
+        {
+          "internalType": "address",
+          "name": "",
+          "type": "address"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "inspector",
+          "type": "address"
+        }
+      ],
+      "name": "revokeInspector",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "newGovernment",
+          "type": "address"
+        }
+      ],
+      "name": "setGovernment",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    }
+  ],
+  "transactionHash": "0xc02bc4a08c0841c78ae839df79756328980d55d405e1f50be1ed94e84df4291b",
+  "receipt": {
+    "to": null,
+    "from": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "contractAddress": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+    "transactionIndex": 0,
+    "gasUsed": "265787",
+    "logsBloom": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "blockHash": "0x380f4d2500b807259336b415ed2b38c0e69dfac1aeab0075bcc2e8efb0305b66",
+    "transactionHash": "0xc02bc4a08c0841c78ae839df79756328980d55d405e1f50be1ed94e84df4291b",
+    "logs": [],
+    "blockNumber": 4,
+    "cumulativeGasUsed": "265787",
+    "status": 1,
+    "byzantium": true
+  },
+  "args": [],
+  "numDeployments": 1,
+  "solcInputHash": "595344c7016dd06732f8ee99c8cf6c62",
+  "metadata": "{\"compiler\":{\"version\":\"0.8.27+commit.40a35a09\"},\"language\":\"Solidity\",\"output\":{\"abi\":[{\"inputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"constructor\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":false,\"internalType\":\"address\",\"name\":\"newGovernment\",\"type\":\"address\"}],\"name\":\"GovernmentChanged\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":false,\"internalType\":\"address\",\"name\":\"inspector\",\"type\":\"address\"}],\"name\":\"InspectorAuthorized\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":false,\"internalType\":\"address\",\"name\":\"inspector\",\"type\":\"address\"}],\"name\":\"InspectorRevoked\",\"type\":\"event\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"inspector\",\"type\":\"address\"}],\"name\":\"authorizeInspector\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"name\":\"authorizedInspectors\",\"outputs\":[{\"internalType\":\"bool\",\"name\":\"\",\"type\":\"bool\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"government\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"inspector\",\"type\":\"address\"}],\"name\":\"revokeInspector\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"newGovernment\",\"type\":\"address\"}],\"name\":\"setGovernment\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"}],\"devdoc\":{\"kind\":\"dev\",\"methods\":{},\"version\":1},\"userdoc\":{\"kind\":\"user\",\"methods\":{\"setGovernment(address)\":{\"notice\":\"Set a new government address. Callable only by current government.\"}},\"version\":1}},\"settings\":{\"compilationTarget\":{\"contracts/InspectorAuthorization.sol\":\"InspectorAuthorization\"},\"evmVersion\":\"paris\",\"libraries\":{},\"metadata\":{\"bytecodeHash\":\"ipfs\",\"useLiteralContent\":true},\"optimizer\":{\"enabled\":true,\"runs\":200},\"remappings\":[]},\"sources\":{\"contracts/InspectorAuthorization.sol\":{\"content\":\"// SPDX-License-Identifier: MIT\\npragma solidity ^0.8.27;\\n\\ncontract InspectorAuthorization {\\n    address public government;\\n    mapping(address => bool) public authorizedInspectors;\\n\\n    event InspectorAuthorized(address inspector);\\n    event InspectorRevoked(address inspector);\\n    event GovernmentChanged(address newGovernment);\\n\\n    modifier onlyGovernment() {\\n        require(\\n            msg.sender == government,\\n            \\\"Only government can call this function\\\"\\n        );\\n        _;\\n    }\\n\\n    constructor() {\\n        government = msg.sender;\\n    }\\n\\n    /// @notice Set a new government address. Callable only by current government.\\n    function setGovernment(address newGovernment) external onlyGovernment {\\n        require(newGovernment != address(0), \\\"Invalid address\\\");\\n        government = newGovernment;\\n        emit GovernmentChanged(newGovernment);\\n    }\\n\\n    function authorizeInspector(address inspector) public onlyGovernment {\\n        authorizedInspectors[inspector] = true;\\n        emit InspectorAuthorized(inspector);\\n    }\\n\\n    function revokeInspector(address inspector) public onlyGovernment {\\n        authorizedInspectors[inspector] = false;\\n        emit InspectorRevoked(inspector);\\n    }\\n}\\n\",\"keccak256\":\"0x107526371acca9abeb197d64929297f0d581940e3ba55c354b7b0a3dc7a39da2\",\"license\":\"MIT\"}},\"version\":1}",
+  "bytecode": "0x6080604052348015600f57600080fd5b50600080546001600160a01b03191633179055610370806100316000396000f3fe608060405234801561001057600080fd5b50600436106100575760003560e01c80630f4b1cfc1461005c5780632672f5261461007157806342f28cd2146100a15780637c3d571e146100b4578063f267964c146100c7575b600080fd5b61006f61006a3660046102c4565b6100fa565b005b600054610084906001600160a01b031681565b6040516001600160a01b0390911681526020015b60405180910390f35b61006f6100af3660046102c4565b6101ca565b61006f6100c23660046102c4565b610245565b6100ea6100d53660046102c4565b60016020526000908152604090205460ff1681565b6040519015158152602001610098565b6000546001600160a01b0316331461012d5760405162461bcd60e51b8152600401610124906102f4565b60405180910390fd5b6001600160a01b0381166101755760405162461bcd60e51b815260206004820152600f60248201526e496e76616c6964206164647265737360881b6044820152606401610124565b600080546001600160a01b0319166001600160a01b0383169081179091556040519081527f813b5b48dc77e029c5050c0089ef9b94784875d59ff3300cabf4ef9005247df9906020015b60405180910390a150565b6000546001600160a01b031633146101f45760405162461bcd60e51b8152600401610124906102f4565b6001600160a01b038116600081815260016020908152604091829020805460ff1916905590519182527f7636083d2db706a6c1953ddaf9b3d158d178a077090641f9b790859d0860d1e691016101bf565b6000546001600160a01b0316331461026f5760405162461bcd60e51b8152600401610124906102f4565b6001600160a01b038116600081815260016020818152604092839020805460ff191690921790915590519182527fcd96265f3ebff658ab48c4d3018fad3bf231116291603d3e15e6904472e3c86f91016101bf565b6000602082840312156102d657600080fd5b81356001600160a01b03811681146102ed57600080fd5b9392505050565b60208082526026908201527f4f6e6c7920676f7665726e6d656e742063616e2063616c6c20746869732066756040820152653731ba34b7b760d11b60608201526080019056fea2646970667358221220d0042f95279479e00fdc496d999e531507391a5298162d649d17689c07325a7964736f6c634300081b0033",
+  "deployedBytecode": "0x608060405234801561001057600080fd5b50600436106100575760003560e01c80630f4b1cfc1461005c5780632672f5261461007157806342f28cd2146100a15780637c3d571e146100b4578063f267964c146100c7575b600080fd5b61006f61006a3660046102c4565b6100fa565b005b600054610084906001600160a01b031681565b6040516001600160a01b0390911681526020015b60405180910390f35b61006f6100af3660046102c4565b6101ca565b61006f6100c23660046102c4565b610245565b6100ea6100d53660046102c4565b60016020526000908152604090205460ff1681565b6040519015158152602001610098565b6000546001600160a01b0316331461012d5760405162461bcd60e51b8152600401610124906102f4565b60405180910390fd5b6001600160a01b0381166101755760405162461bcd60e51b815260206004820152600f60248201526e496e76616c6964206164647265737360881b6044820152606401610124565b600080546001600160a01b0319166001600160a01b0383169081179091556040519081527f813b5b48dc77e029c5050c0089ef9b94784875d59ff3300cabf4ef9005247df9906020015b60405180910390a150565b6000546001600160a01b031633146101f45760405162461bcd60e51b8152600401610124906102f4565b6001600160a01b038116600081815260016020908152604091829020805460ff1916905590519182527f7636083d2db706a6c1953ddaf9b3d158d178a077090641f9b790859d0860d1e691016101bf565b6000546001600160a01b0316331461026f5760405162461bcd60e51b8152600401610124906102f4565b6001600160a01b038116600081815260016020818152604092839020805460ff191690921790915590519182527fcd96265f3ebff658ab48c4d3018fad3bf231116291603d3e15e6904472e3c86f91016101bf565b6000602082840312156102d657600080fd5b81356001600160a01b03811681146102ed57600080fd5b9392505050565b60208082526026908201527f4f6e6c7920676f7665726e6d656e742063616e2063616c6c20746869732066756040820152653731ba34b7b760d11b60608201526080019056fea2646970667358221220d0042f95279479e00fdc496d999e531507391a5298162d649d17689c07325a7964736f6c634300081b0033",
+  "devdoc": {
+    "kind": "dev",
+    "methods": {},
+    "version": 1
+  },
+  "userdoc": {
+    "kind": "user",
+    "methods": {
+      "setGovernment(address)": {
+        "notice": "Set a new government address. Callable only by current government."
+      }
+    },
+    "version": 1
+  },
+  "storageLayout": {
+    "storage": [
+      {
+        "astId": 1237,
+        "contract": "contracts/InspectorAuthorization.sol:InspectorAuthorization",
+        "label": "government",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_address"
+      },
+      {
+        "astId": 1241,
+        "contract": "contracts/InspectorAuthorization.sol:InspectorAuthorization",
+        "label": "authorizedInspectors",
+        "offset": 0,
+        "slot": "1",
+        "type": "t_mapping(t_address,t_bool)"
+      }
+    ],
+    "types": {
+      "t_address": {
+        "encoding": "inplace",
+        "label": "address",
+        "numberOfBytes": "20"
+      },
+      "t_bool": {
+        "encoding": "inplace",
+        "label": "bool",
+        "numberOfBytes": "1"
+      },
+      "t_mapping(t_address,t_bool)": {
+        "encoding": "mapping",
+        "key": "t_address",
+        "label": "mapping(address => bool)",
+        "numberOfBytes": "32",
+        "value": "t_bool"
+      }
+    }
+  }
+}
