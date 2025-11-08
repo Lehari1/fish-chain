@@ -133,26 +133,38 @@ const getTxHash = (result) => {
 };
 
 async function checkSyncStatus() {
-  const provider = new ethers.JsonRpcProvider('http://127.0.0.1:8545');
-  const syncStatus = await provider.send('eth_syncing');
-  console.log(syncStatus);
+  try {
+    const provider = new ethers.JsonRpcProvider(process.env.RPC_URL || 'http://127.0.0.1:8545');
+    const syncStatus = await provider.send('eth_syncing');
+    console.log('eth_syncing:', syncStatus);
+  } catch (e) {
+    console.warn('checkSyncStatus: provider unavailable or RPC_URL not reachable:', e && e.message ? e.message : e);
+  }
 }
 
 checkSyncStatus();
 
 async function trackBlockNumber() {
-  const provider = new ethers.JsonRpcProvider('http://127.0.0.1:8545');
-  let currentBlock = await provider.getBlockNumber();
-  console.log(`Current Block Number: ${currentBlock}`);
+  try {
+    const provider = new ethers.JsonRpcProvider(process.env.RPC_URL || 'http://127.0.0.1:8545');
+    let currentBlock = await provider.getBlockNumber();
+    console.log(`Current Block Number: ${currentBlock}`);
 
-  // Continuously track, but with a delay
-  setInterval(async () => {
-    const newBlock = await provider.getBlockNumber();
-    if (newBlock !== currentBlock) {
-      currentBlock = newBlock;
-      console.log(`New Block: ${currentBlock}`);
-    }
-  }, 10000); // Poll every 10 seconds
+    // Continuously track, but with a delay
+    setInterval(async () => {
+      try {
+        const newBlock = await provider.getBlockNumber();
+        if (newBlock !== currentBlock) {
+          currentBlock = newBlock;
+          console.log(`New Block: ${currentBlock}`);
+        }
+      } catch (e) {
+        console.warn('trackBlockNumber: failed to poll block number:', e && e.message ? e.message : e);
+      }
+    }, 10000); // Poll every 10 seconds
+  } catch (e) {
+    console.warn('trackBlockNumber: provider unavailable, will not poll blocks:', e && e.message ? e.message : e);
+  }
 }
 
 trackBlockNumber();
@@ -1316,6 +1328,257 @@ router.post("/govt/buyBack", async (req, res) => {
   }
 });
 
+// ----------------------
+// Auditor endpoints (no DB, live RPC/event decoding)
+// ----------------------
+
+// Helper: decode logs against known ABIs
+const loadKnownABIs = () => {
+  const abiPaths = [
+    '../artifacts/contracts/Govt.sol/Govt.json',
+    '../artifacts/contracts/FishMarketplace.sol/FishMarketplace.json',
+    '../artifacts/contracts/FisheriesManagement.sol/FisheriesManagement.json',
+    '../artifacts/contracts/FishTransfer.sol/FishTransfer.json',
+    '../artifacts/contracts/InspectorAuthorization.sol/InspectorAuthorization.json'
+  ];
+  const abis = [];
+  for (const p of abiPaths) {
+    try {
+      const a = require(p).abi;
+      abis.push(a);
+    } catch (e) {
+      // ignore missing artifacts
+    }
+  }
+  return abis;
+};
+
+const knownABIs = loadKnownABIs();
+
+// Helper: recursively convert BigInt values to strings so JSON.stringify doesn't fail
+function sanitizeForJson(input) {
+  const seen = new WeakSet();
+  function _sanitize(value) {
+    if (typeof value === 'bigint') return value.toString();
+    if (value === null || value === undefined) return value;
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
+    if (Array.isArray(value)) return value.map(_sanitize);
+    if (typeof value === 'object') {
+      // Avoid circular
+      try {
+        if (seen.has(value)) return undefined;
+        seen.add(value);
+      } catch (e) {}
+      const out = {};
+      // Copy enumerable properties
+      for (const k of Object.keys(value)) {
+        try {
+          out[k] = _sanitize(value[k]);
+        } catch (e) {
+          out[k] = undefined;
+        }
+      }
+      return out;
+    }
+    // fallback for functions, symbols, etc.
+    try { return value.toString(); } catch (e) { return undefined; }
+  }
+  return _sanitize(input);
+}
+
+// Decode a single log by trying all known ABIs
+const tryDecodeLog = (log) => {
+  for (const abi of knownABIs) {
+    try {
+      const iface = new ethers.Interface(abi);
+      const parsed = iface.parseLog(log);
+      if (parsed) return { parsed, contractAbi: abi };
+    } catch (e) {
+      // continue
+    }
+  }
+  return null;
+};
+
+// GET /api/audit/tx/:txHash - return decoded tx + logs
+router.get('/audit/tx/:txHash', async (req, res) => {
+  let { txHash } = req.params;
+  if (!txHash) return res.status(400).json({ message: 'Transaction hash is required' });
+  txHash = String(txHash).trim();
+  // If user pasted an etherscan or explorer URL, try to extract the hash
+  const match = txHash.match(/0x[a-fA-F0-9]{64}/);
+  if (match) txHash = match[0];
+  // Allow 64-hex without 0x
+  if (/^[a-fA-F0-9]{64}$/.test(txHash)) txHash = '0x' + txHash;
+  // Basic validation for tx hash
+  if (!/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
+    return res.status(400).json({ message: 'Invalid transaction hash format. Provide 0x-prefixed 64-byte hex hash or an explorer URL containing it.' });
+  }
+
+  try {
+    const provider = new ethers.JsonRpcProvider(process.env.RPC_URL || 'http://127.0.0.1:8545');
+    // Try fetching both transaction and receipt; some nodes may only have receipts
+    const [tx, receipt] = await Promise.allSettled([
+      provider.getTransaction(txHash),
+      provider.getTransactionReceipt(txHash)
+    ]).then(results => results.map(r => r.status === 'fulfilled' ? r.value : null));
+
+    if (!tx && !receipt) return res.status(404).json({ message: 'Transaction/receipt not found on RPC' });
+
+    // Attempt to decode input if tx exists and tx.to matches a known contract ABI
+    let decodedInput = null;
+    if (tx && tx.to) {
+      for (const abi of knownABIs) {
+        try {
+          const iface = new ethers.Interface(abi);
+          try {
+            decodedInput = iface.parseTransaction({ data: tx.data, value: tx.value });
+            if (decodedInput) break;
+          } catch (e) { /* not parsable with this ABI */ }
+        } catch (e) {}
+      }
+    }
+
+    // Decode logs from receipt if available
+    const decodedLogs = [];
+    if (receipt && Array.isArray(receipt.logs)) {
+      for (const lg of receipt.logs) {
+        const d = tryDecodeLog(lg);
+        if (d && d.parsed) {
+          decodedLogs.push({ name: d.parsed.name, args: d.parsed.args, logIndex: lg.logIndex, address: lg.address });
+        } else {
+          decodedLogs.push({ raw: lg });
+        }
+      }
+    }
+
+    res.json({ tx: sanitizeForJson(tx), receipt: sanitizeForJson(receipt), decodedInput: sanitizeForJson(decodedInput), decodedLogs: sanitizeForJson(decodedLogs) });
+  } catch (error) {
+    console.error('Audit tx error', error && error.stack ? error.stack : error);
+    res.status(500).json({ message: error.message || 'Failed to fetch transaction' });
+  }
+});
+
+// GET /api/audit/address/:addr - search by wallet address
+router.get('/audit/address/:addr', async (req, res) => {
+  const addr = req.params.addr;
+  if (!addr || !ethers.isAddress(addr)) return res.status(400).json({ message: 'Invalid Ethereum address' });
+  try {
+    const provider = new ethers.JsonRpcProvider(process.env.RPC_URL || 'http://127.0.0.1:8545');
+
+    // If ETHERSCAN_API_KEY is provided and fetch exists, use it to fetch list of normal txs for the address
+    const etherscanKey = process.env.ETHERSCAN_API_KEY || process.env.ETHERSCAN;
+    let txs = [];
+    if (etherscanKey && typeof fetch !== 'undefined') {
+      try {
+        const url = `https://api.etherscan.io/api?module=account&action=txlist&address=${addr}&startblock=0&endblock=99999999&sort=asc&apikey=${etherscanKey}`;
+        const resp = await fetch(url);
+        const json = await resp.json();
+        if (json.status == '1' && Array.isArray(json.result)) {
+          txs = json.result;
+        }
+      } catch (e) {
+        console.warn('Etherscan fetch failed or fetch is not available; falling back to event-only search');
+      }
+    }
+
+    // Gather contract events across known contracts and filter for occurrences of the address in args
+    const events = [];
+    const latest = await provider.getBlockNumber();
+    // Allow a configurable start block to avoid scanning entire chain for large networks
+    const fromBlock = Number(process.env.AUDIT_FROM_BLOCK || 0);
+
+    const envCandidates = [
+      process.env.GOVT_CONTRACT_ADDRESS,
+      process.env.FISH_MARKETPLACE_CONTRACT_ADDRESS,
+      process.env.FISHERIES_MANAGEMENT_CONTRACT_ADDRESS,
+      process.env.FISH_TRANSFER_CONTRACT_ADDRESS,
+      process.env.INSPECTOR_AUTHORIZATION_CONTRACT_ADDRESS
+    ].filter(Boolean);
+
+    for (const abi of knownABIs) {
+      for (const contractAddr of envCandidates) {
+        try {
+          const logs = await provider.getLogs({ address: contractAddr, fromBlock, toBlock: latest });
+          const iface = new ethers.Interface(abi);
+          for (const lg of logs) {
+            try {
+              const parsed = iface.parseLog(lg);
+              // Check if any arg equals the address
+              let includes = false;
+              for (const a of Object.values(parsed.args)) {
+                try {
+                  if (a && a.toString && a.toString().toLowerCase() === addr.toLowerCase()) {
+                    includes = true; break;
+                  }
+                } catch (e) {}
+              }
+              if (includes) {
+                events.push({ contract: contractAddr, name: parsed.name, args: parsed.args, blockNumber: lg.blockNumber, txHash: lg.transactionHash });
+              }
+            } catch (e) { /* not this iface */ }
+          }
+        } catch (e) {
+          console.warn(`Skipping logs for ${contractAddr}:`, e && e.message ? e.message : e);
+        }
+      }
+    }
+
+  res.json({ txs: sanitizeForJson(txs), events: sanitizeForJson(events) });
+  } catch (error) {
+    console.error('Audit address error', error && error.stack ? error.stack : error);
+    res.status(500).json({ message: error.message || 'Failed to search address' });
+  }
+});
+
+// GET /api/audit/batch/:batchId - find events related to a batchId by decoding logs
+router.get('/audit/batch/:batchId', async (req, res) => {
+  const batchId = req.params.batchId;
+  if (!batchId) return res.status(400).json({ message: 'Batch id is required' });
+  try {
+    const provider = new ethers.JsonRpcProvider(process.env.RPC_URL || 'http://127.0.0.1:8545');
+    const latest = await provider.getBlockNumber();
+    const results = [];
+
+    const fromBlock = Number(process.env.AUDIT_FROM_BLOCK || 0);
+
+    const envCandidates = [
+      process.env.GOVT_CONTRACT_ADDRESS,
+      process.env.FISH_MARKETPLACE_CONTRACT_ADDRESS,
+      process.env.FISHERIES_MANAGEMENT_CONTRACT_ADDRESS,
+      process.env.FISH_TRANSFER_CONTRACT_ADDRESS,
+      process.env.INSPECTOR_AUTHORIZATION_CONTRACT_ADDRESS
+    ].filter(Boolean);
+
+    for (const contractAddr of envCandidates) {
+      try {
+        const logs = await provider.getLogs({ address: contractAddr, fromBlock, toBlock: latest });
+        for (const lg of logs) {
+          const d = tryDecodeLog(lg);
+          if (d && d.parsed) {
+            // check for args.batchId or args.listingId
+            const args = d.parsed.args;
+            const maybe = (args.batchId || args.listingId || args[0]);
+            try {
+              if (maybe && maybe.toString && maybe.toString() === batchId.toString()) {
+                results.push({ contract: contractAddr, name: d.parsed.name, args: d.parsed.args, txHash: lg.transactionHash, blockNumber: lg.blockNumber });
+              }
+            } catch (e) {}
+          }
+        }
+      } catch (e) {
+        console.warn(`Skipping logs for ${contractAddr} during batch scan:`, e && e.message ? e.message : e);
+      }
+    }
+
+  res.json({ results: sanitizeForJson(results) });
+  } catch (error) {
+    console.error('Audit batch error', error && error.stack ? error.stack : error);
+    res.status(500).json({ message: error.message || 'Failed to search batch' });
+  }
+});
+
+
 // Fund Management
 router.post("/govt/deposit", async (req, res) => {
   const { value } = req.body;
@@ -1668,7 +1931,7 @@ router.get('/debug/tx/:txHash', async (req, res) => {
       if (marketABI) tryParseWithAbi(marketAddr, marketABI);
     } catch (e) { /* ignore */ }
 
-    res.json({ receipt, parsedLogs: parsed });
+  res.json({ receipt: sanitizeForJson(receipt), parsedLogs: sanitizeForJson(parsed) });
   } catch (error) {
     console.error('Error fetching tx receipt:', error);
     res.status(500).json({ message: error.message || 'Failed to fetch tx receipt' });

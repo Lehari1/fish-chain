@@ -89,7 +89,7 @@ async function loadForm(option) {
     formContainer.innerHTML = "";
     
     // Show/hide hero text based on the option
-    if (option === "Authorize" || option === "GOVT") {
+    if (option === "Authorize" || option === "GOVT" || option === "AUDIT" || option === "Audit") {
         // Hide hero text for dashboard pages
         if (heroText) {
             heroText.style.display = "none";
@@ -258,6 +258,66 @@ async function loadForm(option) {
         
         // Show government authentication form first
         await loadGovernmentAuthForm();
+    } else if (option === "AUDIT" || option === "Audit") {
+        // Auditor dashboard (read-only, live RPC queries)
+        formContainer.innerHTML = `
+            <div class="audit-section">
+                <h2>🔎 Auditor Dashboard</h2>
+                
+                <div class="audit-controls centered" style="display:flex;justify-content:center;align-items:center;gap:12px;flex-wrap:wrap;">
+                    <select id="auditType" style="flex:0 0 auto;padding:8px;border-radius:6px;">
+                        <option value="address">Wallet Address</option>
+                        <option value="tx">Transaction Hash</option>
+                        <option value="batch">Batch ID</option>
+                    </select>
+                    <input type="text" id="auditQuery" placeholder="Enter address / tx hash / batch id" style="width:420px;max-width:60%;padding:8px;border-radius:6px;" />
+                    <button id="auditSearchBtn" class="auth-btn" style="padding:8px 14px;">Search</button>
+                </div>
+
+                <div id="auditResults" class="audit-results" style="margin-top:16px; max-height:60vh; overflow:auto; background:rgba(0,0,0,0.04); padding:12px; border-radius:6px;"></div>
+            </div>
+        `;
+
+        const btn = document.getElementById('auditSearchBtn');
+        if (btn) btn.addEventListener('click', async () => {
+            const type = document.getElementById('auditType').value;
+            const raw = document.getElementById('auditQuery').value || '';
+            const resultsDiv = document.getElementById('auditResults');
+            const qRaw = raw.trim();
+            if (!qRaw) { resultsDiv.innerHTML = `<div style="color:crimson">Please enter a query</div>`; return; }
+
+            // Normalize inputs
+            let q = qRaw;
+            if (type === 'address') {
+                if (!/^0x[a-fA-F0-9]{40}$/.test(q)) { resultsDiv.innerHTML = `<div style="color:crimson">Invalid wallet address format</div>`; return; }
+            } else if (type === 'tx') {
+                // Accept explorer URLs, 0x-prefixed 64-hex or 64-hex without 0x
+                const m = q.match(/0x[a-fA-F0-9]{64}/i) || q.match(/^[a-fA-F0-9]{64}$/);
+                if (!m) { resultsDiv.innerHTML = `<div style="color:crimson">Invalid transaction hash format or URL. Paste full tx hash or explorer URL.</div>`; return; }
+                q = m[0];
+                if (/^[a-fA-F0-9]{64}$/.test(q)) q = '0x' + q;
+            } else if (type === 'batch') {
+                if (isNaN(Number(q))) { resultsDiv.innerHTML = `<div style="color:crimson">Batch id must be numeric</div>`; return; }
+            }
+
+            resultsDiv.innerHTML = '<p>Searching... this may take a few seconds.</p>';
+            try {
+                let url;
+                if (type === 'address') url = `http://localhost:8080/api/audit/address/${encodeURIComponent(q)}`;
+                else if (type === 'tx') url = `http://localhost:8080/api/audit/tx/${encodeURIComponent(q)}`;
+                else url = `http://localhost:8080/api/audit/batch/${encodeURIComponent(q)}`;
+
+                const resp = await fetch(url);
+                if (!resp.ok) {
+                    const txt = await resp.text();
+                    throw new Error(txt || `HTTP ${resp.status}`);
+                }
+                const data = await resp.json();
+                renderAuditResults(type, data);
+            } catch (e) {
+                resultsDiv.innerHTML = `<pre style="color:crimson">Error: ${e.message}</pre>`;
+            }
+        });
     }
 
     // Dynamically attach submit event listener to the newly injected form
@@ -3129,3 +3189,66 @@ async function raiseDisputeFromGovt(batchId) {
 
 // Make debug function globally available
 window.debugSystem = debugSystem;
+
+// Auditor results renderer
+function renderAuditResults(type, data) {
+    const out = document.getElementById('auditResults');
+    if (!out) return;
+    let html = '';
+    if (type === 'tx') {
+        html += `<h3>Transaction</h3>`;
+        html += `<div class="audit-card"><div class="audit-row"><strong>Hash</strong>: <code>${data.tx.hash}</code></div>`;
+        html += `<div class="audit-row"><strong>From</strong>: <span class="address">${data.tx.from}</span> <strong>To</strong>: <span class="address">${data.tx.to}</span></div>`;
+        html += `</div>`;
+
+        html += `<details open><summary>Receipt</summary><pre>${JSON.stringify(data.receipt, null, 2)}</pre></details>`;
+        if (data.decodedInput) html += `<details><summary>Decoded Input</summary><pre>${JSON.stringify(data.decodedInput, null, 2)}</pre></details>`;
+        if (data.decodedLogs && data.decodedLogs.length) {
+            html += `<h4>Decoded Logs</h4>`;
+            for (const l of data.decodedLogs) {
+                const argsPretty = JSON.stringify(l.args || l.raw, null, 2);
+                html += `<details class="audit-log"><summary><strong>${l.name || 'raw'}</strong> — ${l.address || ''} (logIndex ${l.logIndex || '?'})</summary><pre>${argsPretty}</pre><button class="btn-copy" data-copy='${escapeHtml(argsPretty)}'>Copy</button></details>`;
+            }
+        }
+    } else if (type === 'address') {
+        html += `<h3>Address search results</h3>`;
+        if (data.txs && data.txs.length) {
+            html += `<details open><summary>Transactions (${data.txs.length})</summary><pre>${JSON.stringify(data.txs.slice(-50), null, 2)}</pre></details>`;
+        } else {
+            html += `<p>No normal transactions found (etherscan may be unavailable or empty)</p>`;
+        }
+        if (data.events && data.events.length) {
+            html += `<h4>Contract Events (${data.events.length})</h4>`;
+            for (const e of data.events) {
+                const argsPretty = JSON.stringify(e.args, null, 2);
+                html += `<details class="audit-log"><summary><strong>${e.name}</strong> @ ${e.contract} <small>block ${e.blockNumber}</small></summary><pre>${argsPretty}</pre><button class="btn-copy" data-copy='${escapeHtml(argsPretty)}'>Copy</button></details>`;
+            }
+        } else {
+            html += `<p>No contract events referencing this address were found in configured contracts.</p>`;
+        }
+    } else if (type === 'batch') {
+        html += `<h3>Batch events</h3>`;
+        if (data.results && data.results.length) {
+            for (const r of data.results) {
+                const argsPretty = JSON.stringify(r.args, null, 2);
+                html += `<details class="audit-log"><summary><strong>${r.name}</strong> @ ${r.contract} <small>block ${r.blockNumber}</small></summary><pre>${argsPretty}</pre><button class="btn-copy" data-copy='${escapeHtml(argsPretty)}'>Copy</button></details>`;
+            }
+        } else html += `<p>No events found for this batch</p>`;
+    }
+    out.innerHTML = html;
+    // Attach copy button handlers
+    document.querySelectorAll('.btn-copy').forEach(btn => {
+        btn.addEventListener('click', (ev) => {
+            const v = ev.target.getAttribute('data-copy');
+            try { navigator.clipboard.writeText(unescapeHtml(v)); showNotification('Copied to clipboard', 'success'); } catch (e) { showNotification('Copy failed', 'error'); }
+        });
+    });
+}
+
+// Small helpers to safely embed/prep strings for data-* attributes
+function escapeHtml(str) {
+    return String(str).replace(/'/g, '&#39;').replace(/"/g, '&quot;');
+}
+function unescapeHtml(s) {
+    return String(s).replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+}
