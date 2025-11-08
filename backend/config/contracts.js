@@ -156,31 +156,33 @@ const createContractWrapper = (contract, contractName) => {
   return wrapper;
 };
 
-// Set up provider and wallet
+// Set up provider and wallet(s)
 let provider;
-let wallet;
+let wallet; // default backend wallet (used for most contracts)
+let govtOwnerWallet; // optional dedicated government owner wallet for owner-only calls
 let contracts = {};
 
 try {
   provider = new ethers.JsonRpcProvider(process.env.RPC_URL);
-  
-  // Use the government address's private key (first Hardhat account)
-  // This ensures the backend can call government-only functions
-  const govtPrivateKey = process.env.PRIVATE_KEY || "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
-  wallet = new ethers.Wallet(govtPrivateKey, provider);
-  
-  console.log("Provider and wallet initialized successfully");
-  console.log("Connected wallet address:", wallet.address);
-  console.log("Government contract address:", process.env.GOVT_CONTRACT_ADDRESS);
-  
-  // Verify the wallet address matches the government address
-  if (wallet.address.toLowerCase() !== process.env.GOVT_CONTRACT_ADDRESS.toLowerCase()) {
-    console.warn("⚠️  WARNING: Wallet address does not match GOVT_CONTRACT_ADDRESS");
-    console.warn(`   Wallet: ${wallet.address}`);
-    console.warn(`   Expected: ${process.env.GOVT_CONTRACT_ADDRESS}`);
+
+  // Default backend PRIVATE_KEY (falls back to hardhat dev key if missing)
+  const defaultPrivateKey = process.env.PRIVATE_KEY || "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+  wallet = new ethers.Wallet(defaultPrivateKey, provider);
+
+  // If a dedicated government owner private key is provided, use it to sign owner-only calls
+  const govtOwnerPrivateKey = process.env.GOVT_PRIVATE_KEY || process.env.GOVT_OWNER_PRIVATE_KEY || null;
+  if (govtOwnerPrivateKey) {
+    govtOwnerWallet = new ethers.Wallet(govtOwnerPrivateKey, provider);
+    console.log('Govt owner wallet configured for owner-only calls.');
+    console.log('  govtOwnerWallet.address =', govtOwnerWallet.address);
   } else {
-    console.log("✅ Wallet address matches government contract address");
+    console.log('No dedicated GOVT_PRIVATE_KEY provided; using default backend wallet for govt calls.');
   }
+
+  console.log('Provider and default wallet initialized successfully');
+  console.log('Default connected wallet address:', wallet.address);
+  console.log('Government contract address (from env):', process.env.GOVT_CONTRACT_ADDRESS);
+
 } catch (error) {
   console.error("Error initializing provider or wallet:", error);
   process.exit(1);
@@ -264,7 +266,7 @@ try {
     },
   };
 
-  // Create and wrap contracts
+  // Create and wrap contracts. For the govt contract, prefer the dedicated govtOwnerWallet if available
   for (const [name, config] of Object.entries(contractConfigs)) {
     console.log(`\nInitializing ${name} contract...`);
     console.log(`Address: ${config.address}`);
@@ -274,7 +276,11 @@ try {
       throw new Error(`Missing address or ABI for contract: ${name}`);
     }
 
-    const contract = new ethers.Contract(config.address, config.abi, wallet);
+    // Use dedicated govt owner wallet for the govt contract if provided
+    let signer = wallet;
+    if (name === 'govt' && govtOwnerWallet) signer = govtOwnerWallet;
+
+    const contract = new ethers.Contract(config.address, config.abi, signer);
     contracts[name] = createContractWrapper(contract, name);
     console.log(`Contract ${name} initialized successfully`);
   }

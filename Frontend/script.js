@@ -194,6 +194,8 @@ async function loadForm(option) {
                 <input type="number" id="weight" name="weight" step="0.01" min="0.01" placeholder="e.g., 100.5"><br>
                 <label for="pricePerKg">Price Per Kg (ETH)</label><br>
                 <input type="number" id="pricePerKg" name="pricePerKg" step="0.001" min="0.001" placeholder="e.g., 0.05"><br>
+                <label for="fishermanWallet">Fisherman Wallet Address</label><br>
+                <input type="text" id="fishermanWallet" name="fishermanWallet" placeholder="0x..." required><br>
                 <h1 id="logCatchMessage"></h1>
                 <button type="submit">Log Catch</button>
             </form>
@@ -277,7 +279,25 @@ async function fetchBatches() {
         const listings = Array.isArray(data)
             ? data
             : (Array.isArray(data.listings) ? data.listings : []);
-        return listings.filter(l => !l.isSoldOut).map(l => ({
+
+        // Fetch unsold listing ids so we can exclude them from the market page
+        let unsoldSet = new Set();
+        try {
+            const unsoldResp = await fetch('http://localhost:8080/api/marketplace/unsold');
+            if (unsoldResp.ok) {
+                const ujson = await unsoldResp.json();
+                const unsoldList = Array.isArray(ujson.listings) ? ujson.listings : (ujson.listings || []);
+                unsoldList.forEach(u => {
+                    const id = Number(u.listingId);
+                    if (!isNaN(id)) unsoldSet.add(id);
+                });
+            }
+        } catch (e) {
+            // ignore unsold fetch failures - still show listings
+            console.warn('Could not fetch unsold listings:', e);
+        }
+
+        return listings.filter(l => !l.isSoldOut && !unsoldSet.has(Number(l.listingId))).map(l => ({
             listingId: l.listingId,
             batchId: l.batchId,
             availableWeight: l.availableWeight,
@@ -327,9 +347,15 @@ function handleFormSubmit(event) {
         // Handle Log Catch form submission
         const weight = parseFloat(document.getElementById("weight").value);
         let pricePerKg = parseFloat(document.getElementById("pricePerKg").value);
+        const fishermanWallet = document.getElementById("fishermanWallet").value.trim();
 
         if (isNaN(weight) || isNaN(pricePerKg)) {
             alert("Please enter valid numbers for weight and price per kg.");
+            return;
+        }
+
+        if (!fishermanWallet || !/^0x[a-fA-F0-9]{40}$/.test(fishermanWallet)) {
+            alert("Please enter a valid Ethereum wallet address (0x followed by 40 hex characters).");
             return;
         }
 
@@ -341,6 +367,7 @@ function handleFormSubmit(event) {
         makeApiRequest("http://localhost:8080/api/fisheries/logcatch", "POST", {
             weight,
             pricePerKg,
+            fishermanWallet,
         }).then((result) => {
             totalBatches += 1;
             document.getElementById("logCatchMessage").textContent = result.message;
@@ -852,7 +879,7 @@ async function loadGovernmentDashboard() {
                             <div class="batch-nav">
                                 <button onclick="showProblematicSection('indispute')" class="batch-tab active" id="indispute-tab">⚠️ Indispute Batches</button>
                                 <button onclick="showProblematicSection('unsustainable')" class="batch-tab" id="unsustainable-tab">❌ Unsustainable Batches</button>
-                                <button onclick="showProblematicSection('stolen')" class="batch-tab" id="stolen-tab">🚨 Stolen Batches</button>
+                                <!-- Stolen Batches removed -->
                             </div>
                             
                             <!-- Indispute Batches -->
@@ -899,27 +926,7 @@ async function loadGovernmentDashboard() {
                                 </div>
                             </div>
                             
-                            <!-- Stolen Batches -->
-                            <div class="batch-subsection" id="stolen-info" style="display: none;">
-                                <h4>🚨 Stolen Batches</h4>
-                                <div class="batches-table-container">
-                                    <table class="batches-table">
-                                        <thead>
-                                            <tr>
-                                                <th>Batch ID</th>
-                                                <th>Fisherman</th>
-                                                <th>Weight (kg)</th>
-                                                <th>Price/Kg (ETH)</th>
-                                                <th>Reported By</th>
-                                                <th>Actions</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody id="stolen-batches-table">
-                                            <!-- Data will be populated by JavaScript -->
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
+                            <!-- Stolen Batches UI removed -->
                         </div>
                     </div>
                 </div>
@@ -939,20 +946,7 @@ async function loadGovernmentDashboard() {
                     </div>
                 </div>
                 
-                <!-- Unsold Batches Section -->
-                <div class="dashboard-section" id="unsold-section" style="display: none;">
-                    <div class="dashboard-card">
-                        <div class="card-header">
-                            <h3>📦 Unsold Batches</h3>
-                        </div>
-                        <div class="card-content">
-                            <div class="no-data">
-                                <p>Unsold batches tracking coming soon</p>
-                                <p>This section will show batches that haven't been sold</p>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+                <!-- Unsold Batches UI removed -->
                 
             </div>
         `;
@@ -1201,7 +1195,77 @@ function loadInsuranceClaims() {
 }
 
 function loadUnsoldStock() {
-    showNotification('📦 Unsold stock feature coming soon!', 'info');
+    (async () => {
+        try {
+            const resp = await fetch('http://localhost:8080/api/marketplace/unsold');
+            const container = document.getElementById('unsold-section');
+            if (!container) return;
+            const json = resp.ok ? await resp.json() : { listings: [] };
+            const listings = Array.isArray(json.listings) ? json.listings : (json.listings || []);
+
+            // Build simple table UI
+            const html = [];
+            html.push('<div class="batches-table-container">');
+            html.push('<table class="batches-table">');
+            html.push('<thead><tr><th>Listing ID</th><th>Batch ID</th><th>Fisherman</th><th>Available Weight</th><th>Price/Kg (wei)</th><th>Created</th><th>Actions</th></tr></thead>');
+            html.push('<tbody>');
+
+            if (!listings || listings.length === 0) {
+                html.push('<tr><td colspan="7" class="no-data">No unsold listings found</td></tr>');
+            } else {
+                listings.forEach(l => {
+                    const created = l.createdAt ? new Date(Number(l.createdAt)).toLocaleString() : 'N/A';
+                    html.push(`<tr>`);
+                    html.push(`<td>${l.listingId}</td>`);
+                    html.push(`<td>${l.batchId}</td>`);
+                    html.push(`<td class="address">${l.fisher}</td>`);
+                    html.push(`<td>${l.availableWeight}</td>`);
+                    html.push(`<td>${l.pricePerKg}</td>`);
+                    html.push(`<td>${created}</td>`);
+                    html.push(`<td><button class="btn-buyback" onclick="buyBackListing(${l.listingId}, ${l.availableWeight})">Buyback</button></td>`);
+                    html.push(`</tr>`);
+                });
+            }
+
+            html.push('</tbody></table></div>');
+            // Replace card-content for unsold section
+            const cardContent = container.querySelector('.card-content');
+            if (cardContent) cardContent.innerHTML = html.join('');
+        } catch (e) {
+            console.error('Error loading unsold stock:', e);
+            showNotification('Failed to load unsold stock', 'error');
+        }
+    })();
+}
+
+// Trigger a govt buyback for a listing
+async function buyBackListing(listingId, availableWeight) {
+    try {
+        if (!confirm(`Buy back listing ${listingId} (weight: ${availableWeight}) using government funds?`)) return;
+        showNotification('Processing buyback...', 'info');
+        const resp = await fetch('http://localhost:8080/api/govt/buyBack', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ listingId: Number(listingId), weight: Number(availableWeight) })
+        });
+        if (!resp.ok) {
+            const txt = await resp.text();
+            throw new Error(txt || resp.statusText);
+        }
+    const json = await resp.json();
+    // Show clearer message with the actual recipient (fisher) and expected total price
+    const fisher = json.fisher || 'unknown';
+    const expected = json.expectedTotalPrice ? (Number(json.expectedTotalPrice) / 1e18).toFixed(6) + ' ETH' : 'n/a';
+    showNotification(`✅ Buyback executed — recipient: ${fisher}, amount: ${expected} (tx: ${json.txHash || 'n/a'})`, 'success');
+        // Refresh unsold and relevant dashboards
+        loadUnsoldStock();
+        // Refresh govt batches and inspector dashboards if open
+        if (document.querySelector('.government-dashboard')) loadGovernmentDashboard();
+        if (document.querySelector('.inspector-dashboard')) loadInspectorDashboard();
+    } catch (e) {
+        console.error('Error executing buyback:', e);
+        showNotification('Failed to execute buyback: ' + (e.message || e), 'error');
+    }
 }
 
 async function makeApiRequest(url, method, data) {
@@ -1840,7 +1904,6 @@ async function loadInspectorDashboard() {
                                 <th>Final Price</th>
                                 <th>Buyer ID</th>
                                 <th>Sale Date</th>
-                                <th>Tracking</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1857,9 +1920,6 @@ async function loadInspectorDashboard() {
                         <td>${batch.finalPrice || batch.pricePerKg}</td>
                         <td class="address">${batch.buyerId || 'N/A'}</td>
                         <td>${batch.saleDate || 'N/A'}</td>
-                        <td>
-                            <button onclick="viewTracking('${batch.id}')" class="btn-tracking">📦 View Tracking</button>
-                        </td>
                     </tr>
                 `;
             });
@@ -1888,7 +1948,7 @@ async function loadInspectorDashboard() {
                                 <div class="batch-nav">
                                     <button onclick="showInspectorProblematicSection('indispute')" class="batch-tab active" id="inspector-indispute-tab">⚠️ Indispute Batches</button>
                                     <button onclick="showInspectorProblematicSection('unsustainable')" class="batch-tab" id="inspector-unsustainable-tab">❌ Unsustainable Batches</button>
-                                    <button onclick="showInspectorProblematicSection('stolen')" class="batch-tab" id="inspector-stolen-tab">🚨 Stolen Batches</button>
+                                    <!-- Inspector stolen tab removed -->
                                 </div>
                                 
                                 <!-- Indispute Batches -->
@@ -1935,27 +1995,7 @@ async function loadInspectorDashboard() {
                                     </div>
                                 </div>
                                 
-                                <!-- Stolen Batches -->
-                                <div class="batch-subsection" id="inspector-stolen-info" style="display: none;">
-                                    <h4>🚨 Stolen Batches</h4>
-                                    <div class="batches-table-container">
-                                        <table class="batches-table">
-                                            <thead>
-                                                <tr>
-                                                    <th>Batch ID</th>
-                                                    <th>Fisherman</th>
-                                                    <th>Weight (kg)</th>
-                                                    <th>Price/Kg (ETH)</th>
-                                                    <th>Reported By</th>
-                                                    <th>Actions</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody id="inspector-stolen-batches-table">
-                                                <!-- Data will be populated by JavaScript -->
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                </div>
+                                <!-- Inspector stolen section removed -->
                             </div>
                         </div>
                     </div>
@@ -1995,6 +2035,20 @@ async function fetchFishBatches() {
         const resp = await fetch('http://localhost:8080/api/fisheries/batches');
         if (!resp.ok) return [];
         const batches = await resp.json();
+        // Also fetch unsold listings so we can mark those batches as 'unsold' in the UI
+        let unsoldResp = null;
+        try {
+            unsoldResp = await fetch('http://localhost:8080/api/marketplace/unsold');
+        } catch (e) { /* ignore */ }
+        let unsoldList = [];
+        try {
+            if (unsoldResp && unsoldResp.ok) {
+                const ujson = await unsoldResp.json();
+                unsoldList = Array.isArray(ujson.listings) ? ujson.listings : (ujson || []).map ? ujson : [];
+            }
+        } catch (e) { /* ignore parsing errors */ }
+        const unsoldBatchIds = new Set((unsoldList || []).map(x => Number(x.batchId)));
+
         // Normalize for UI
         return (batches || []).map((batch) => ({
             id: batch.id,
@@ -2008,7 +2062,7 @@ async function fetchFishBatches() {
             transferIds: batch.transferIds || [],
             isSold: batch.isSold || false,
             inDispute: batch.inDispute || false,
-            status: batch.isSold ? 'sold' : batch.inDispute ? 'disputed' : batch.sustainable ? 'approved' : 'pending'
+            status: batch.isSold ? 'sold' : batch.inDispute ? 'disputed' : (unsoldBatchIds.has(Number(batch.id)) ? 'unsold' : (batch.sustainable ? 'approved' : 'pending'))
         }));
     } catch (e) {
         console.error('Error fetching batches:', e);
@@ -2043,15 +2097,32 @@ async function checkGovernmentStatus() {
 
 
 
-// Resolve dispute
+// Resolve dispute and process payment
 async function resolveDispute(batchId) {
     try {
-        // This would call a backend endpoint to resolve the dispute
-        showNotification('✅ Dispute resolved successfully!', 'success');
-        loadGovernmentDashboard(); // Refresh the dashboard
+        showNotification('💰 Processing dispute payment...', 'info');
+
+        const response = await fetch('http://localhost:8080/api/fisheries/resolveDispute', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ batchId: parseInt(batchId) })
+        });
+
+        if (response.ok) {
+            const result = await response.json();
+            showNotification(`✅ Payment processed: ${result.compensationEth} ETH`, 'success');
+            
+            // Refresh the dashboard after payment
+            setTimeout(() => {
+                loadGovernmentDashboard();
+            }, 1000);
+        } else {
+            const error = await response.json();
+            showNotification('❌ Payment failed: ' + error.message, 'error');
+        }
     } catch (error) {
         console.error('Error resolving dispute:', error);
-        showNotification('❌ Error resolving dispute', 'error');
+        showNotification('❌ Error processing payment', 'error');
     }
 }
 
@@ -2071,10 +2142,17 @@ async function buyFish(listingId, availableWeight, pricePerKgWei) {
             return;
         }
         
-        // Prompt for buyer ID/wallet address
-        const buyerId = prompt('Enter your wallet address (Buyer ID):');
-        if (!buyerId || buyerId.trim() === '') {
-            showNotification('❌ Buyer ID is required', 'error');
+        // Prompt for buyer's private key (for local testing)
+        // NOTE: In production, this should use MetaMask or another wallet to sign transactions client-side
+        const buyerPrivateKey = prompt('Enter your wallet private key (for local testing):');
+        if (!buyerPrivateKey || buyerPrivateKey.trim() === '') {
+            showNotification('❌ Buyer private key is required', 'error');
+            return;
+        }
+
+        // Validate private key format
+        if (!/^0x[a-fA-F0-9]{64}$/.test(buyerPrivateKey.trim())) {
+            showNotification('❌ Invalid private key format. Must be 0x followed by 64 hex characters.', 'error');
             return;
         }
         
@@ -2082,19 +2160,19 @@ async function buyFish(listingId, availableWeight, pricePerKgWei) {
         const totalCostWei = parseFloat(weightToBuy) * pricePerKgWei;
         const totalCostEth = (totalCostWei / 1e18).toFixed(6);
         
-        if (!confirm(`Buy ${weightToBuy} kg for ${totalCostEth} ETH?\n\nBuyer: ${buyerId}`)) {
+        if (!confirm(`Buy ${weightToBuy} kg for ${totalCostEth} ETH?\n\n⚠️ WARNING: This is for local testing only. Never share your private key in production!`)) {
             return;
         }
         
         showNotification('🛒 Processing purchase...', 'info');
         
-        // Backend will check funds and process purchase
+        // Backend will use buyer's private key to sign and send transaction
         const response = await fetch(`http://localhost:8080/api/marketplace/buy/${listingId}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 weight: parseFloat(weightToBuy),
-                buyerId: buyerId.trim()
+                buyerPrivateKey: buyerPrivateKey.trim()
             })
         });
         
@@ -2320,6 +2398,10 @@ function showDashboardSection(section) {
     }
     
     // Do not reload the dashboard here; avoid resetting the active tab
+    // Load unsold stock when the Unsold tab is selected
+    if (section === 'unsold') {
+        try { loadUnsoldStock(); } catch (e) { console.warn('Failed to load unsold stock:', e); }
+    }
 }
 
 // Show inspector section (pending/remaining/sold/problematic batches)
@@ -2415,13 +2497,13 @@ async function setSustainability(batchId, isSustainable) {
 async function addToDisputeList(batchId) {
     try {
         // Mark the batch as disputed in the backend
-        const response = await fetch(`http://localhost:8080/api/fisheries/updatesustainability`, {
+        // Use the dedicated raiseDispute endpoint so the contract's inDispute flag is set
+        const response = await fetch(`http://localhost:8080/api/fisheries/raiseDispute`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ 
                 batchId: parseInt(batchId), 
-                sustainable: false,
-                inDispute: true
+                reason: 'Marked unsustainable by inspector'
             })
         });
         
@@ -2627,12 +2709,7 @@ async function listToMarket(batchId, doRedirect = true) {
     }
 }
 
-// View tracking for sold batches
-function viewTracking(batchId) {
-    showNotification(`Viewing tracking for batch ${batchId}...`, 'info');
-    // This would open a modal or redirect to tracking page
-    alert(`Tracking details for batch ${batchId}:\n\nTransfer IDs: T001, T002, T003\nStatus: In Transit\nLocation: Port of Mumbai\nETA: 2 days`);
-}
+// Tracking UI removed
 
 
 // Blockchain Event Listeners for Real-time Updates
@@ -2785,7 +2862,6 @@ async function loadGovtBatchesData() {
                             <td>${batch.transferIds ? batch.transferIds.length : 0}</td>
                             <td><span class="batch-status ${batch.status}">${batch.status || 'Approved'}</span></td>
                             <td>
-                                <button onclick="viewTracking('${batch.id}')" class="btn-tracking">📦 Tracking</button>
                                 <button onclick="raiseDisputeFromGovt('${batch.id}')" class="btn-dispute">⚠️ Dispute</button>
                             </td>
                         </tr>
@@ -2817,9 +2893,7 @@ async function loadGovtBatchesData() {
                             <td>${finalPriceEth} ETH</td>
                             <td class="address">${batch.buyerId || 'N/A'}</td>
                             <td>${batch.saleDate || 'N/A'}</td>
-                            <td>
-                                <button onclick="viewTracking('${batch.id}')" class="btn-tracking">📦 Tracking</button>
-                            </td>
+                            
                         </tr>
                     `;
                 });
@@ -2908,8 +2982,8 @@ async function loadGovtProblematicBatchesData(section = 'indispute') {
                     });
                 }
             }
-        } else if (section === 'unsustainable') {
-            const unsustainableBatches = batches.filter(batch => batch.status === 'disputed' && !batch.sustainable);
+                  } else if (section === 'unsustainable') {
+            const unsustainableBatches = batches.filter(batch => !batch.sustainable && batch.status !== 'sold');
             const unsustainableTable = document.getElementById('unsustainable-batches-table');
             if (unsustainableTable) {
                 unsustainableTable.innerHTML = '';
@@ -2925,34 +2999,7 @@ async function loadGovtProblematicBatchesData(section = 'indispute') {
                                 <td>${batch.weight}</td>
                                 <td>${pricePerKgEth} ETH</td>
                                 <td>Inspector</td>
-                                <td>
-                                    <button onclick="viewTracking('${batch.id}')" class="btn-tracking">📦 Tracking</button>
-                                </td>
-                            </tr>
-                        `;
-                    });
-                }
-            }
-        } else if (section === 'stolen') {
-            const stolenBatches = batches.filter(batch => batch.status === 'stolen');
-            const stolenTable = document.getElementById('stolen-batches-table');
-            if (stolenTable) {
-                stolenTable.innerHTML = '';
-                if (stolenBatches.length === 0) {
-                    stolenTable.innerHTML = '<tr><td colspan="6" class="no-data">No stolen batches found</td></tr>';
-                } else {
-                    stolenBatches.forEach(batch => {
-                        const pricePerKgEth = (Number(batch.pricePerKg) / 1e18).toFixed(6);
-                        stolenTable.innerHTML += `
-                            <tr>
-                                <td>${batch.id}</td>
-                                <td class="address">${batch.fisherman}</td>
-                                <td>${batch.weight}</td>
-                                <td>${pricePerKgEth} ETH</td>
-                                <td>Government</td>
-                                <td>
-                                    <button onclick="viewTracking('${batch.id}')" class="btn-tracking">📦 Tracking</button>
-                                </td>
+                                <td>—</td>
                             </tr>
                         `;
                     });
@@ -2986,16 +3033,14 @@ async function loadInspectorProblematicBatchesData(section = 'indispute') {
                                 <td>${batch.weight}</td>
                                 <td>${pricePerKgEth} ETH</td>
                                 <td>Government Dispute</td>
-                                <td>
-                                    <button onclick="viewTracking('${batch.id}')" class="btn-tracking">📦 Tracking</button>
-                                </td>
+                                <td>—</td>
                             </tr>
                         `;
                     });
                 }
             }
-        } else if (section === 'unsustainable') {
-            const unsustainableBatches = batches.filter(batch => batch.status === 'disputed' && !batch.sustainable);
+                  } else if (section === 'unsustainable') {
+            const unsustainableBatches = batches.filter(batch => !batch.sustainable && batch.status !== 'sold');
             const unsustainableTable = document.getElementById('inspector-unsustainable-batches-table');
             if (unsustainableTable) {
                 unsustainableTable.innerHTML = '';
@@ -3011,34 +3056,7 @@ async function loadInspectorProblematicBatchesData(section = 'indispute') {
                                 <td>${batch.weight}</td>
                                 <td>${pricePerKgEth} ETH</td>
                                 <td>Inspector</td>
-                                <td>
-                                    <button onclick="viewTracking('${batch.id}')" class="btn-tracking">📦 Tracking</button>
-                                </td>
-                            </tr>
-                        `;
-                    });
-                }
-            }
-        } else if (section === 'stolen') {
-            const stolenBatches = batches.filter(batch => batch.status === 'stolen');
-            const stolenTable = document.getElementById('inspector-stolen-batches-table');
-            if (stolenTable) {
-                stolenTable.innerHTML = '';
-                if (stolenBatches.length === 0) {
-                    stolenTable.innerHTML = '<tr><td colspan="6" class="no-data">No stolen batches found</td></tr>';
-                } else {
-                    stolenBatches.forEach(batch => {
-                        const pricePerKgEth = (Number(batch.pricePerKg) / 1e18).toFixed(6);
-                        stolenTable.innerHTML += `
-                            <tr>
-                                <td>${batch.id}</td>
-                                <td class="address">${batch.fisherman}</td>
-                                <td>${batch.weight}</td>
-                                <td>${pricePerKgEth} ETH</td>
-                                <td>Government</td>
-                                <td>
-                                    <button onclick="viewTracking('${batch.id}')" class="btn-tracking">📦 Tracking</button>
-                                </td>
+                                <td>—</td>
                             </tr>
                         `;
                     });
@@ -3059,13 +3077,14 @@ async function raiseDisputeFromGovt(batchId) {
             return;
         }
         
-        if (!confirm(`Are you sure you want to raise a dispute for batch ${batchId}?\n\nReason: ${reason}`)) {
+        if (!confirm(`Are you sure you want to raise a dispute for batch ${batchId}?\n\nReason: ${reason}\n\nThis will:\n1. Mark batch as disputed\n2. Remove from marketplace\n3. Process compensation payment`)) {
             return;
         }
         
-        showNotification('⚠️ Raising dispute...', 'info');
+        // Step 1: Raise dispute
+        showNotification('⚠️ Step 1/2: Raising dispute...', 'info');
         
-        const response = await fetch('http://localhost:8080/api/fisheries/raiseDispute', {
+        const raiseResponse = await fetch('http://localhost:8080/api/fisheries/raiseDispute', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ 
@@ -3074,9 +3093,24 @@ async function raiseDisputeFromGovt(batchId) {
             })
         });
         
-        if (response.ok) {
-            const result = await response.json();
-            showNotification('⚠️ Dispute raised successfully!', 'success');
+        if (!raiseResponse.ok) {
+            const error = await raiseResponse.json();
+            showNotification('❌ Failed to raise dispute: ' + error.message, 'error');
+            return;
+        }
+
+        // Step 2: Process payment
+        showNotification('💰 Step 2/2: Processing payment...', 'info');
+        
+        const paymentResponse = await fetch('http://localhost:8080/api/fisheries/resolveDispute', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ batchId: parseInt(batchId) })
+        });
+
+        if (paymentResponse.ok) {
+            const result = await paymentResponse.json();
+            showNotification(`✅ Dispute resolved & paid: ${result.compensationEth} ETH`, 'success');
             
             // Refresh both dashboards
             setTimeout(() => {
@@ -3084,12 +3118,12 @@ async function raiseDisputeFromGovt(batchId) {
                 loadInspectorDashboard();
             }, 1000);
         } else {
-            const error = await response.json();
-            showNotification('❌ Failed to raise dispute: ' + error.message, 'error');
+            const error = await paymentResponse.json();
+            showNotification('❌ Payment failed: ' + error.message, 'error');
         }
     } catch (error) {
-        console.error('Error raising dispute:', error);
-        showNotification('❌ Error raising dispute', 'error');
+        console.error('Error processing dispute:', error);
+        showNotification('❌ Error processing dispute', 'error');
     }
 }
 

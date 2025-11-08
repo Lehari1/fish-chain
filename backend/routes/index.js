@@ -10,6 +10,11 @@ let requestIdCounter = 1;
 // In-memory list of approved/authorized inspectors (simple cache)
 // Each entry: { id, address, timestamp, approvedAt }
 let approvedInspectors = [];
+// In-memory tracking for marketplace listings -> used to detect unsold listings
+// listingId (number) -> { listingId, batchId, createdAt, lastCheckedAt }
+let pendingListings = new Map();
+// unsoldListings: listingId -> { listingId, batchId, fisher, availableWeight, pricePerKg, createdAt }
+let unsoldListings = new Map();
 
 // Rebuild approvedInspectors from on-chain events at startup and subscribe to future events
 async function rebuildApprovedInspectors() {
@@ -156,7 +161,7 @@ trackBlockNumber();
 // logs new batches
 router.post("/fisheries/logcatch", async (req, res) => {
   console.log("Received request for /fisheries/logcatch");
-  let { weight, pricePerKg } = req.body;
+  let { weight, pricePerKg, fishermanWallet } = req.body;
   weight = Number(weight);
   pricePerKg = Number(pricePerKg);
 
@@ -168,8 +173,17 @@ router.post("/fisheries/logcatch", async (req, res) => {
     return res.status(400).json({ message: "Invalid pricePerKg. Must be a positive integer." });
   }
 
+  if (!fishermanWallet || typeof fishermanWallet !== 'string' || fishermanWallet.trim() === '') {
+    return res.status(400).json({ message: "Fisherman wallet address is required." });
+  }
+
+  // Validate Ethereum address format
+  if (!/^0x[a-fA-F0-9]{40}$/.test(fishermanWallet.trim())) {
+    return res.status(400).json({ message: "Invalid fisherman wallet address format." });
+  }
+
   try {
-    const result = await contracts.fisheriesManagement.logCatch(weight, pricePerKg);
+    const result = await contracts.fisheriesManagement.logCatch(weight, pricePerKg, fishermanWallet.trim());
     
     res.json({
       message: "Fish catch logged successfully",
@@ -208,19 +222,7 @@ router.post("/fisheries/updatesustainability", async (req, res) => {
   }
 });
 
-// raise dispute (govt only)
-router.post('/fisheries/raiseDispute', async (req, res) => {
-  const { batchId, reason } = req.body;
-  if (!batchId) return res.status(400).json({ message: 'batchId required' });
-  try {
-  const result = await contracts.fisheriesManagement.raiseDispute(Number(batchId), reason || "");
-  const txHash = getTxHash(result);
-  res.json({ message: 'Dispute raised', batchId, txHash });
-  } catch (error) {
-    console.error('Error raising dispute:', error);
-    res.status(500).json({ message: error.message || 'Failed to raise dispute' });
-  }
-});
+// (raiseDispute route implemented later with marketplace cleanup and dispute tracking)
 
 // get batch info
 router.get("/fisheries/batch/:batchId", async (req, res) => {
@@ -260,6 +262,51 @@ router.get('/fisheries/batches', async (req, res) => {
     const nextId = Number(nextIdRaw);
     const results = [];
 
+    // Query FishBought events to get buyer addresses for sold batches
+    const buyerMap = new Map(); // Maps batchId -> buyer address
+    try {
+      // Get all listings first to map listingId to batchId
+      const nextListingId = await contracts.fishMarketplace.nextListingId();
+      const listingToBatchMap = new Map();
+      
+      for (let i = 1; i < Number(nextListingId); i++) {
+        try {
+          const listing = await contracts.fishMarketplace.getListingDetails(i);
+          const batchId = Number(listing[1].toString());
+          listingToBatchMap.set(i, batchId);
+        } catch (err) {
+          // Skip invalid listings
+        }
+      }
+
+      // Query FishBought events
+      const provider = new ethers.JsonRpcProvider(process.env.RPC_URL || 'http://127.0.0.1:8545');
+      const marketplaceAddress = process.env.FISH_MARKETPLACE_CONTRACT_ADDRESS;
+      const marketplaceABI = require("../artifacts/contracts/FishMarketplace.sol/FishMarketplace.json").abi;
+      const marketplaceContract = new ethers.Contract(marketplaceAddress, marketplaceABI, provider);
+
+      // Get events from block 0 to latest
+      const filter = marketplaceContract.filters.FishBought();
+      const events = await marketplaceContract.queryFilter(filter, 0);
+      
+      // Map buyer addresses to batchIds
+      for (const event of events) {
+        const listingId = Number(event.args.listingId.toString());
+        const buyer = event.args.buyer;
+        const batchId = listingToBatchMap.get(listingId);
+        if (batchId) {
+          // If multiple purchases, use the first buyer (or you could track all buyers)
+          if (!buyerMap.has(batchId)) {
+            buyerMap.set(batchId, buyer);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Error querying FishBought events:', err.message || err);
+      // Continue without buyer addresses if event query fails
+    }
+
+
     // iterate from 1 to nextId-1
     for (let i = 1; i < nextId; i++) {
       if (limit !== null && results.length >= limit) break;
@@ -269,7 +316,7 @@ router.get('/fisheries/batches', async (req, res) => {
         const b = await contracts.fisheriesManagement.getFishBatch(i);
         const weightStr = b[2].toString();
         const weightNum = Number(weightStr);
-        results.push({
+        const batchData = {
           id: Number(b[0].toString()),
           fisher: b[1],
           weight: weightStr,
@@ -279,7 +326,14 @@ router.get('/fisheries/batches', async (req, res) => {
           inDispute: b[5],
           sustainable: b[6],
           transferIds: Array.isArray(b[7]) ? b[7].map(x => x.toString()) : []
-        });
+        };
+        
+        // Add buyer address if batch is sold
+        if (buyerMap.has(i)) {
+          batchData.buyerId = buyerMap.get(i);
+        }
+        
+        results.push(batchData);
       } catch (err) {
         // skip missing batches
         console.warn('Skipping batch', i, err.message || err);
@@ -447,6 +501,44 @@ router.post("/marketplace/list", async (req, res) => {
       console.warn('Could not fetch parsed listing after create:', e && e.message ? e.message : e);
     }
 
+    // Register pending listing so we can detect unsold listings after a timeout (e.g. 2 minutes for testing)
+    try {
+      const numericId = listingId && !isNaN(Number(listingId)) ? Number(listingId) : null;
+      if (numericId) {
+        const createdAt = Date.now();
+        pendingListings.set(numericId, { listingId: numericId, batchId: Number(batchId), createdAt, lastCheckedAt: createdAt });
+
+        // Schedule a check after 2 minutes (120000 ms) to mark as unsold if not sold
+        setTimeout(async () => {
+          try {
+            // If already moved to unsold or removed, skip
+            if (!pendingListings.has(numericId)) return;
+            const details = await contracts.fishMarketplace.getListingDetails(numericId);
+            const availableWeight = Number(details[4].toString());
+            const isSoldOut = details[6];
+            if (!isSoldOut && availableWeight > 0) {
+              // mark unsold
+              unsoldListings.set(numericId, {
+                listingId: numericId,
+                batchId: Number(details[1].toString()),
+                fisher: details[2],
+                availableWeight: availableWeight,
+                pricePerKg: details[5].toString(),
+                createdAt
+              });
+              console.log(`⏳ Listing ${numericId} marked unsold after timeout`);
+            }
+            // Remove from pendingListings regardless
+            pendingListings.delete(numericId);
+          } catch (e) {
+            console.warn('Error checking listing for unsold timeout:', e && e.message ? e.message : e);
+          }
+        }, 120000); // 2 minutes for testing
+      }
+    } catch (e) {
+      console.warn('Failed to register pending listing for unsold tracking:', e && e.message ? e.message : e);
+    }
+
     console.debug('Listing result', { batchId, listingId, txHash, parsedListing });
 
     res.json({
@@ -493,22 +585,75 @@ router.get('/marketplace/listings', async (req, res) => {
   try {
     const nextId = await contracts.fishMarketplace.nextListingId();
     const n = Number(nextId);
-    const calls = [];
-    for (let i = 1; i < n; i++) calls.push(contracts.fishMarketplace.getListingDetails(i));
-    const results = await Promise.all(calls);
-    const parsed = results.map(listing => ({
-      listingId: listing[0].toString(),
-      batchId: listing[1].toString(),
-      fisher: listing[2],
-      totalWeight: listing[3].toString(),
-      availableWeight: listing[4].toString(),
-      pricePerKg: listing[5].toString(),
-      isSoldOut: listing[6]
-    }));
+    const parsed = [];
+    // Fetch listings one-by-one but in parallel batches to also check batch dispute status
+    const listingCalls = [];
+    for (let i = 1; i < n; i++) listingCalls.push(contracts.fishMarketplace.getListingDetails(i));
+    const results = await Promise.allSettled(listingCalls);
+
+    // For each listing, skip if its underlying batch is marked inDispute on-chain
+    for (const r of results) {
+      if (r.status !== 'fulfilled' || !r.value) continue;
+      const listing = r.value;
+      try {
+        const listingId = listing[0].toString();
+        const batchId = Number(listing[1].toString());
+
+        // Query batch to check if it's in dispute; if in dispute, hide it from marketplace listings
+        let batchInfo = null;
+        try {
+          batchInfo = await contracts.fisheriesManagement.getFishBatch(batchId);
+        } catch (e) {
+          // if batch read fails, include listing to avoid accidentally hiding valid listings
+          batchInfo = null;
+        }
+
+        const inDispute = batchInfo ? Boolean(batchInfo[5]) : false;
+        if (inDispute) {
+          // Skip this listing so it won't be shown in marketplace
+          continue;
+        }
+
+        parsed.push({
+          listingId,
+          batchId: batchId.toString(),
+          fisher: listing[2],
+          totalWeight: listing[3].toString(),
+          availableWeight: listing[4].toString(),
+          pricePerKg: listing[5].toString(),
+          isSoldOut: listing[6]
+        });
+      } catch (e) {
+        // ignore problematic listing
+        continue;
+      }
+    }
+
     res.json(parsed);
   } catch (error) {
     console.error('Error fetching listings:', error);
     res.status(500).json({ message: error.message || 'Failed to fetch listings' });
+  }
+});
+
+// Return unsold listings that were marked after timeout
+router.get('/marketplace/unsold', async (req, res) => {
+  try {
+    const arr = [];
+    for (const [id, info] of unsoldListings.entries()) {
+      arr.push({
+        listingId: info.listingId,
+        batchId: info.batchId,
+        fisher: info.fisher,
+        availableWeight: info.availableWeight,
+        pricePerKg: info.pricePerKg,
+        createdAt: info.createdAt
+      });
+    }
+    res.json({ listings: arr, count: arr.length });
+  } catch (error) {
+    console.error('Error fetching unsold listings:', error);
+    res.status(500).json({ message: error.message || 'Failed to fetch unsold listings' });
   }
 });
 
@@ -567,13 +712,22 @@ router.post('/marketplace/adjustListingPrice', async (req, res) => {
 
 // buy
 router.post("/marketplace/buy/:listingId", async (req, res) => {
-  const { weight, buyerId } = req.body;
+  const { weight, buyerPrivateKey } = req.body;
   try {
     const listingIdNum = Number(req.params.listingId);
     const weightNum = Number(weight);
     if (!listingIdNum || isNaN(listingIdNum)) return res.status(400).json({ message: 'Invalid listingId' });
     if (!weightNum || isNaN(weightNum) || weightNum <= 0) return res.status(400).json({ message: 'Invalid weight' });
-    if (!buyerId || buyerId.trim() === '') return res.status(400).json({ message: 'Buyer ID is required' });
+    if (!buyerPrivateKey || buyerPrivateKey.trim() === '') return res.status(400).json({ message: 'Buyer private key is required' });
+
+    // Create a wallet from the buyer's private key
+    const provider = new ethers.JsonRpcProvider(process.env.RPC_URL || 'http://127.0.0.1:8545');
+    let buyerWallet;
+    try {
+      buyerWallet = new ethers.Wallet(buyerPrivateKey.trim(), provider);
+    } catch (error) {
+      return res.status(400).json({ message: 'Invalid buyer private key format' });
+    }
 
     // Compute price from on-chain listing pricePerKg
     const listing = await contracts.fishMarketplace.getListingDetails(listingIdNum);
@@ -581,21 +735,49 @@ router.post("/marketplace/buy/:listingId", async (req, res) => {
     const totalWei = pricePerKg * weightNum;
     const totalEth = (totalWei / 1e18).toString();
 
-    // Check if buyer has sufficient funds (simplified check - in production you'd check actual wallet balance)
-    // For now, we'll assume the smart contract handles this validation
-    console.log(`Buyer ${buyerId} attempting to buy ${weightNum} kg for ${totalEth} ETH`);
+    console.log(`Buyer ${buyerWallet.address} attempting to buy ${weightNum} kg for ${totalEth} ETH`);
 
-    const result = await contracts.fishMarketplace.buyFish(listingIdNum, weightNum, { value: totalWei });
-    const txHash = getTxHash(result);
+    // Create a contract instance connected to the buyer's wallet
+    const fishMarketplaceABI = require("../artifacts/contracts/FishMarketplace.sol/FishMarketplace.json").abi;
+    const marketplaceAddress = process.env.FISH_MARKETPLACE_CONTRACT_ADDRESS;
+    const buyerMarketplaceContract = new ethers.Contract(marketplaceAddress, fishMarketplaceABI, buyerWallet);
+
+    // Call buyFish using the buyer's wallet
+    const tx = await buyerMarketplaceContract.buyFish(listingIdNum, weightNum, { value: totalWei });
+    const receipt = await tx.wait();
+    
+    // Log transaction details
+    console.log(`Contract call:       fishMarketplace#buyFish`);
+    console.log(`  Transaction:         ${tx.hash}`);
+    console.log(`  From:                ${tx.from}`);
+    console.log(`  To:                  ${tx.to}`);
+    console.log(`  Value:               ${ethers.formatEther(tx.value || '0')} ETH`);
+    console.log(`  Gas used:            ${receipt.gasUsed} of ${tx.gasLimit}`);
+    console.log(`  Block #${receipt.blockNumber}:           ${receipt.blockHash}`);
+    console.log('\n');
+    
+    const txHash = tx.hash;
     
     // Check if listing is now sold out
     const updatedListing = await contracts.fishMarketplace.getListingDetails(listingIdNum);
     const isSoldOut = updatedListing[6]; // isSoldOut field
+    // If this listing was tracked as unsold/pending, remove it from those maps when sold
+    try {
+      // remove from unsoldListings if present
+      if (unsoldListings.has(listingIdNum)) {
+        unsoldListings.delete(listingIdNum);
+      }
+      if (pendingListings.has(listingIdNum)) {
+        pendingListings.delete(listingIdNum);
+      }
+    } catch (e) {
+      console.warn('Error cleaning up listing maps after purchase:', e && e.message ? e.message : e);
+    }
     
     res.json({ 
       message: "Fish purchased successfully", 
       txHash,
-      buyerId,
+      buyerId: buyerWallet.address,
       weight: weightNum,
       totalCost: totalEth,
       isSoldOut: isSoldOut
@@ -1000,8 +1182,19 @@ router.post("/govt/payInsurance/dispute", async (req, res) => {
   const { batchId, amount } = req.body;
 
   try {
-  const result = await contracts.govt.payInsuranceForDisputeBatch(batchId, amount);
-  const txHash = getTxHash(result);
+    if (!batchId || isNaN(Number(batchId))) return res.status(400).json({ message: 'Invalid batchId' });
+    if (amount === undefined || amount === null || amount === '') return res.status(400).json({ message: 'Amount is required' });
+
+    // Convert amount (assumed in ETH) to wei for contract call
+    let amountWei;
+    try {
+      amountWei = ethers.parseEther(amount.toString());
+    } catch (e) {
+      return res.status(400).json({ message: 'Invalid amount format; expected ETH string or number' });
+    }
+
+    const result = await contracts.govt.payInsuranceForDisputeBatch(Number(batchId), amountWei);
+    const txHash = getTxHash(result);
     res.json({
       message: "Insurance paid for disputed batch",
       batchId,
@@ -1019,7 +1212,17 @@ router.post("/govt/payInsurance/stolen", async (req, res) => {
   const { batchId, amount } = req.body;
 
   try {
-    const result = await contracts.govt.payInsuranceForStolen(batchId, amount);
+    if (!batchId || isNaN(Number(batchId))) return res.status(400).json({ message: 'Invalid batchId' });
+    if (amount === undefined || amount === null || amount === '') return res.status(400).json({ message: 'Amount is required' });
+
+    let amountWei;
+    try {
+      amountWei = ethers.parseEther(amount.toString());
+    } catch (e) {
+      return res.status(400).json({ message: 'Invalid amount format; expected ETH string or number' });
+    }
+
+    const result = await contracts.govt.payInsuranceForStolen(Number(batchId), amountWei);
     res.json({
       message: "Insurance paid for stolen batch",
       batchId,
@@ -1037,12 +1240,75 @@ router.post("/govt/buyBack", async (req, res) => {
   const { listingId, weight } = req.body;
 
   try {
-    const result = await contracts.govt.buyBackUnsoldBatch(listingId, weight);
+    // Get provider
+    const provider = new ethers.JsonRpcProvider(process.env.RPC_URL || 'http://127.0.0.1:8545');
+    
+    // 1. Fetch listing details to get fisher and price info
+    const listing = await contracts.fishMarketplace.getListingDetails(Number(listingId));
+    const fisherAddress = listing[2];
+    const pricePerKg = BigInt(listing[5].toString());
+    const totalPrice = (pricePerKg * BigInt(weight)).toString();
+    
+    // 2. Check govt contract's balance
+    const govtAddress = process.env.GOVT_CONTRACT_ADDRESS;
+    const govtBalance = await provider.getBalance(govtAddress);
+    
+    // 3. If insufficient balance, fund the govt contract
+    if (govtBalance < BigInt(totalPrice)) {
+      console.log(`Funding govt contract with ${totalPrice} wei...`);
+      const signer = await provider.getSigner();
+      const fundTx = await signer.sendTransaction({
+        to: govtAddress,
+        value: totalPrice
+      });
+      await fundTx.wait();
+      console.log('Successfully funded govt contract');
+    }
+
+    // 4. Execute buyback as a two-step process:
+    //    Step A: Record the buyback request on-chain via the Govt contract (no ETH required)
+    //    Step B: From the govt wallet, call the marketplace.buyFish(...) with value so ETH flows
+    //            from the govt wallet to the marketplace which will pay the fisherman.
+
+    // Step A: record buyback on Govt contract using the configured govt owner wallet
+    const govtAbi = require('../artifacts/contracts/Govt.sol/Govt.json').abi;
+    const govtSigner = new ethers.Wallet(process.env.GOVT_PRIVATE_KEY, provider);
+    const govtContract = new ethers.Contract(govtAddress, govtAbi, govtSigner);
+
+    const recordTx = await govtContract.buyBackUnsoldBatch(Number(listingId), Number(weight));
+    const recordReceipt = await recordTx.wait();
+    console.log('✅ Buyback recorded on-chain (govt):', recordTx.hash);
+
+    // Small delay to ensure nonce increments and chain processes the record tx
+    await new Promise(resolve => setTimeout(resolve, 1000));
+
+    // Ensure govt contract has funds to execute the buyback; if not, fund it from backend default wallet
+    const govtContractBalance = await provider.getBalance(govtAddress);
+    const totalWei = BigInt(totalPrice);
+    if (govtContractBalance < totalWei) {
+      const funderWallet = new ethers.Wallet(process.env.PRIVATE_KEY, provider);
+      console.log('💸 Funding Govt contract to cover buyback:', ethers.formatEther(totalWei - govtContractBalance), 'ETH');
+      const fundTx = await funderWallet.sendTransaction({ to: govtAddress, value: totalWei - govtContractBalance });
+      await fundTx.wait();
+      console.log('✅ Funded Govt contract for buyback');
+    }
+
+    // Step B: execute buyback on Govt contract - this call will be to the Govt contract and it will call marketplace internally
+    // Use explicit nonce handling to avoid transaction ordering issues
+    const execNonce = await provider.getTransactionCount(govtSigner.address);
+    const execTx = await govtContract.executeBuyBack(Number(listingId), Number(weight), { value: totalWei, nonce: execNonce });
+    const execReceipt = await execTx.wait();
+    console.log('📤 Buyback executed by Govt contract:', execTx.hash);
+
+    // Return transaction info and recipient details
     res.json({
-      message: "Government buyback executed",
+      message: "Government buyback executed successfully",
       listingId,
       weight,
-      txHash: getTxHash(result)
+      fisher: fisherAddress,
+      totalPrice,
+      recordTxHash: getTxHash({ tx: recordTx, receipt: recordReceipt }),
+      execTxHash: getTxHash({ tx: execTx, receipt: execReceipt })
     });
   } catch (error) {
     console.error("Error executing buyback:", error);
@@ -1138,14 +1404,50 @@ router.post("/fisheries/raiseDispute", async (req, res) => {
   }
 
   try {
-    // Mark the batch as disputed (we'll use the inDispute flag)
-    const result = await contracts.fisheriesManagement.setDisputeStatus(batchId, true);
+    console.log('📝 Raising dispute for batch', batchId, 'with reason:', reason);
+
+    // Get the marketplace listing for this batch to remove it
+    const nextId = await contracts.fishMarketplace.nextListingId();
+    const n = Number(nextId);
+    let listingIdToRemove = null;
+
+    // Find the listing for this batch
+    for (let i = 1; i < n; i++) {
+      const listing = await contracts.fishMarketplace.getListingDetails(i);
+      if (Number(listing[1]) === Number(batchId)) {
+        listingIdToRemove = i;
+        break;
+      }
+    }
+
+    // Mark the batch as disputed on-chain using raiseDispute (onlyGovernment)
+    console.log('🔄 Calling FisheriesManagement.raiseDispute for batch', batchId);
+    const result = await contracts.fisheriesManagement.raiseDispute(Number(batchId), reason || "");
     const txHash = getTxHash(result);
+    console.log('✅ Dispute raised on-chain, tx:', txHash);
+
+    // Remove from marketplace if it was listed
+    if (listingIdToRemove) {
+      try {
+        // Remove from tracking maps
+        if (pendingListings.has(listingIdToRemove)) {
+          pendingListings.delete(listingIdToRemove);
+        }
+        if (unsoldListings.has(listingIdToRemove)) {
+          unsoldListings.delete(listingIdToRemove);
+        }
+        console.log(`📋 Removed listing ${listingIdToRemove} for disputed batch ${batchId}`);
+      } catch (e) {
+        console.warn('Error removing disputed batch from listings:', e);
+      }
+    }
     
     res.json({ 
-      message: "Dispute raised successfully", 
+      message: "Dispute raised successfully. Call resolveDispute to process payment.", 
       txHash,
-      reason: reason.trim()
+      reason: reason.trim(),
+      removedListingId: listingIdToRemove,
+      nextStep: "Call POST /api/fisheries/resolveDispute with batchId to process payment"
     });
   } catch (error) {
     console.error("Error raising dispute:", error);
@@ -1153,9 +1455,7 @@ router.post("/fisheries/raiseDispute", async (req, res) => {
       message: error.reason || error.message || "Failed to raise dispute" 
     });
   }
-});
-
-// Resolve dispute on a batch
+});// Resolve dispute on a batch and compensate fisherman
 router.post("/fisheries/resolveDispute", async (req, res) => {
   const { batchId } = req.body;
 
@@ -1164,13 +1464,161 @@ router.post("/fisheries/resolveDispute", async (req, res) => {
   }
 
   try {
-    // Mark the batch as not disputed
-    const result = await contracts.fisheriesManagement.setDisputeStatus(batchId, false);
-    const txHash = getTxHash(result);
+    console.log('🔄 Starting dispute resolution for batch', batchId);
+
+    // Get provider for balance checks and a wallet to fund the Govt contract if needed
+    const provider = new ethers.JsonRpcProvider(process.env.RPC_URL || 'http://127.0.0.1:8545');
+
+    // Get the batch details to find the fisherman's address and pricing
+    const batch = await contracts.fisheriesManagement.getFishBatch(Number(batchId));
+
+    // Validate batch is actually in dispute
+    if (!batch[5]) { // inDispute is at index 5
+      console.error('❌ Batch', batchId, 'is not marked as disputed on-chain');
+      return res.status(400).json({ message: 'Batch is not in dispute. Call raiseDispute first.' });
+    }
+
+    const fishermanAddress = batch[1];
+    const batchWeight = BigInt(batch[2].toString());
+    const pricePerKg = BigInt(batch[3].toString());
+
+    // Compute full compensation as remaining weight * pricePerKg (both stored in wei units)
+    const compensationInWei = batchWeight * pricePerKg;
+    console.log('💰 Computed compensation:', ethers.formatEther(compensationInWei), 'ETH');
+    console.log('   For fisherman:', fishermanAddress);
+
+    // Check govt contract balance
+    const govtAddress = process.env.GOVT_CONTRACT_ADDRESS;
+    let govtBalance = await provider.getBalance(govtAddress);
+    console.log('💳 Govt contract balance:', ethers.formatEther(govtBalance), 'ETH');
+
+    // If govt contract doesn't have enough ETH, fund it from configured PRIVATE_KEY wallet
+    if (govtBalance < compensationInWei) {
+      const shortfall = compensationInWei - govtBalance;
+      console.log('💸 Funding shortfall of', ethers.formatEther(shortfall), 'ETH');
+      const backendPrivateKey = process.env.PRIVATE_KEY;
+      if (!backendPrivateKey) {
+        return res.status(500).json({ message: 'Server missing PRIVATE_KEY to fund government contract' });
+      }
+      const funderWallet = new ethers.Wallet(backendPrivateKey, provider);
+      const fundTx = await funderWallet.sendTransaction({ to: govtAddress, value: shortfall });
+      await fundTx.wait();
+      console.log('✅ Successfully funded govt contract');
+      // refresh balance
+      govtBalance = await provider.getBalance(govtAddress);
+      console.log('💳 New govt contract balance:', ethers.formatEther(govtBalance), 'ETH');
+    }
+
+    // Get initial balances
+    const fisherBalanceBefore = await provider.getBalance(fishermanAddress);
+    console.log('💰 Fisherman balance before:', ethers.formatEther(fisherBalanceBefore), 'ETH');
+
+    // First call Govt contract to validate and record the payment
+    console.log('🔄 Step 1/2: Calling Govt contract to validate and record payment...');
+    console.log('   Govt owner:', new ethers.Wallet(process.env.GOVT_PRIVATE_KEY).address);
+    console.log('   Govt contract:', process.env.GOVT_CONTRACT_ADDRESS);
+    console.log('   Fisherman:', fishermanAddress);
     
+    const govtContract = new ethers.Contract(
+      process.env.GOVT_CONTRACT_ADDRESS,
+      require('../artifacts/contracts/Govt.sol/Govt.json').abi,
+      new ethers.Wallet(process.env.GOVT_PRIVATE_KEY, provider)
+    );
+    
+    // Record payment in Govt contract (no ETH sent)
+    const recordTx = await govtContract.payInsuranceForDisputeBatch(Number(batchId), compensationInWei);
+    const recordReceipt = await recordTx.wait();
+    console.log('✅ Payment recorded on-chain:', recordTx.hash);
+
+    // Wait a moment for nonce to update
+    await new Promise(resolve => setTimeout(resolve, 1000));
+
+    // Get latest nonce for the wallet
+    const govtWallet = new ethers.Wallet(process.env.GOVT_PRIVATE_KEY, provider);
+    const nonce = await provider.getTransactionCount(govtWallet.address);
+    console.log('🔄 Step 2/2: Sending', ethers.formatEther(compensationInWei), 'ETH directly to fisherman...');
+    console.log('   Using nonce:', nonce);
+    
+    // Send with explicit nonce
+    const paymentTx = await govtWallet.sendTransaction({
+      to: fishermanAddress,
+      value: compensationInWei,
+      nonce: nonce
+    });
+    console.log('📤 Payment tx submitted:', paymentTx.hash);
+    
+    // Wait for transaction and check fisherman's balance after
+    const paymentReceipt = await paymentTx.wait();
+    const paymentTxHash = paymentTx.hash;
+    
+    // Get final balances
+    const fisherBalanceAfter = await provider.getBalance(fishermanAddress);
+    console.log('💰 Fisherman balance after:', ethers.formatEther(fisherBalanceAfter), 'ETH');
+    console.log('💰 Balance change:', ethers.formatEther(fisherBalanceAfter - fisherBalanceBefore), 'ETH');
+    
+    console.log('✅ Payment transaction confirmed:', paymentTxHash);
+
+  // Verify the receipt from the recording transaction contains the InsurancePaidForDisputeBatch event
+  const receipt = recordReceipt || null;
+  let eventFound = false;
+  try {
+    if (receipt && Array.isArray(receipt.logs)) {
+      
+
+      const govtABI = require('../artifacts/contracts/Govt.sol/Govt.json').abi;
+      const iface = new ethers.Interface(govtABI);
+      const topic0 = ethers.id('InsurancePaidForDisputeBatch(uint256,address,uint256)');
+
+      for (const log of receipt.logs) {
+        // 1) Try to parse with ABI
+        try {
+          const parsed = iface.parseLog(log);
+          if (parsed && parsed.name === 'InsurancePaidForDisputeBatch') {
+            // Support both positional and named args
+            const evBatchId = Number(parsed.args.batchId?.toString?.() || parsed.args[0]?.toString?.());
+            if (evBatchId === Number(batchId)) {
+              eventFound = true;
+              console.log('✅ Found InsurancePaidForDisputeBatch event for batch', batchId, 'via parseLog');
+              break;
+            }
+          }
+        } catch (e) {
+          // Not parseable with this ABI - try topic-based detection
+          try {
+            if (log.topics && log.topics[0] === topic0) {
+              // batchId is indexed -> stored in topics[1]
+              const topicBatchHex = log.topics[1];
+              const evBatchId = Number(BigInt(topicBatchHex));
+              console.log('  matched by topic signature. evBatchId=', evBatchId);
+              if (evBatchId === Number(batchId)) {
+                eventFound = true;
+                console.log('✅ Found InsurancePaidForDisputeBatch event for batch', batchId, 'via topic match');
+                break;
+              }
+            }
+          } catch (e2) {
+            // skip
+          }
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('Error while parsing payment receipt logs for verification:', e && e.message ? e.message : e);
+  }
+
+    if (!eventFound) {
+      console.error('❌ Payment transaction did not emit InsurancePaidForDisputeBatch event');
+      return res.status(500).json({ message: 'Payment did not complete on-chain (no event found). Check node logs.' });
+    }
+
+    console.log('🎉 Dispute resolution complete. Payment confirmed on-chain.');
     res.json({ 
-      message: "Dispute resolved successfully", 
-      txHash
+      message: "Dispute resolved and compensation paid successfully",
+      batchId: Number(batchId),
+      fisherman: fishermanAddress,
+      compensationWei: compensationInWei.toString(),
+      compensationEth: ethers.formatEther(compensationInWei),
+      paymentTxHash
     });
   } catch (error) {
     console.error("Error resolving dispute:", error);

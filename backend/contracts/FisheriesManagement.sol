@@ -48,10 +48,11 @@ contract FisheriesManagement {
         inspectorAuth = InspectorAuthorization(addr);
     }
 
-    function logCatch(uint256 weight, uint256 pricePerKg) public {
+    function logCatch(uint256 weight, uint256 pricePerKg, address fisherWallet) public {
+        require(fisherWallet != address(0), "Invalid fisherman wallet address");
         batches[nextBatchId] = FishBatch(
             nextBatchId,
-            msg.sender,
+            fisherWallet,
             weight,
             pricePerKg,
             false,
@@ -59,7 +60,7 @@ contract FisheriesManagement {
             false,
             new uint256[](0)
         );
-        emit FishLogged(nextBatchId, msg.sender, weight, pricePerKg);
+        emit FishLogged(nextBatchId, fisherWallet, weight, pricePerKg);
         nextBatchId++;
     }
 

@@ -582,21 +582,7 @@ body {
     box-shadow: 0 4px 8px rgba(102, 126, 234, 0.3);
 }
 
-.btn-tracking {
-    background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
-    color: white;
-    border: none;
-    padding: 6px 12px;
-    border-radius: 4px;
-    font-size: 0.8rem;
-    cursor: pointer;
-    transition: all 0.3s ease;
-}
-
-.btn-tracking:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 8px rgba(240, 147, 251, 0.3);
-}
+/* Tracking button styles removed */
 
 /* New button styles for pending approval */
 .btn-sustainable {
@@ -2605,25 +2591,9 @@ button:disabled:hover {
     font-weight: 600;
 }
 
-/* Tracking button styling */
-.btn-tracking {
-    background: linear-gradient(135deg, #2196F3, #1976D2);
-    color: white;
-    border: none;
-    padding: 8px 16px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 500;
-    transition: all 0.3s ease;
-    margin-right: 5px;
-}
+/* Tracking UI removed */
 
-.btn-tracking:hover {
-    background: linear-gradient(135deg, #1976D2, #1565C0);
-    transform: translateY(-1px);
-    box-shadow: 0 4px 8px rgba(33, 150, 243, 0.3);
-}
+/* Tracking hover styles removed */
 
 /* Dispute button styling */
 .btn-dispute {

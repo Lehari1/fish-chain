@@ -62,12 +62,15 @@ contract FishMarketplace {
             fisheriesManagement.getBatchSustainability(batchId),
             "Batch is not sustainable"
         );
+        // Get the fisherman address from the batch
+        (, address batchFisher, , , , , , ) = fisheriesManagement.getFishBatch(batchId);
+        
         // Don't update weight when listing - only update when fish is actually sold
         // fisheriesManagement.updateweight(batchId, weight);
         listings[nextListingId] = Listing(
             nextListingId,
             batchId,
-            msg.sender,
+            batchFisher, // Use fisherman from batch instead of msg.sender
             weight,
             weight,
             pricePerKg,
